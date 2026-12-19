@@ -1,12 +1,32 @@
+import argparse
+import _winapi as win
 import json, sys, os, math
 from pathlib import Path
 from datetime import datetime
-from PySide6.QtCore import Qt, QRectF, QPoint, QTimer, QProcess, QSettings, QLockFile
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap, QCursor
-from PySide6.QtWidgets import QApplication, QWidget, QMenu
+from PySide6.QtCore import QEvent, Qt, QRectF, QPoint, QTimer, QProcess, QProcessEnvironment, QSettings, QLockFile
+from PySide6.QtGui import QColor, QFontDatabase, QFont, QIcon, QPainter, QPixmap, QCursor
+from PySide6.QtWidgets import QApplication, QWidget, QMenu, QToolTip, QWidgetAction, QSlider, QLabel, QHBoxLayout
 
 ROOT = Path(__file__).resolve().parent
-CLI = Path(os.environ['LOCALAPPDATA'])/'Programs/magpie/magpie.com'
+ASSETS = ROOT / 'assets'
+APP_DIR = Path(sys.executable).parent if getattr(sys, 'frozen', False) else ROOT
+LOCAL = Path(os.environ['LOCALAPPDATA'])
+
+def absolute_path(key, default):
+    path = Path(os.environ.get(key, ''))
+    return path if path.is_absolute() else default
+
+STATE = absolute_path('TOKEN_GRANARY_STATE', LOCAL / 'TokenGranary')
+CLI = absolute_path('TOKEN_GRANARY_CLI', LOCAL / 'Programs/magpie/magpie.com')
+
+def load_atlas():
+    for path in (APP_DIR / 'pet.png', STATE / 'pet.png', ASSETS / 'squirrel.png'):
+        if path.is_file():
+            atlas = QPixmap(str(path))
+            if (atlas.width(), atlas.height()) == (1536, 2288):
+                return atlas
+    raise RuntimeError('Missing squirrel atlas')
+
 INK, MUTED, PAPER = '#202b40', '#47556d', '#e0f2f4f9'
 BLUE, ORANGE, RED = '#375780', '#904524', '#9c3543'
 
@@ -76,46 +96,104 @@ def assess(rows,failed,now):
         return last,count,'长任务有风险 · 暂不换',hint,ORANGE
     return last,count,'有额度 · 暂不用换',hint,BLUE
 
-ACORN=('.00.0.','022000','012110','000000','032210','.0210.','..00..')
-WALNUT=('..00..','.0230.','032220','021320','012210','.0110.','..00..')
-PALETTES=(('#532c21','#a55025','#e28a3a','#ffe298'),('#422f4a','#895453','#c58158','#ffcf86'))
+ACORN=('...0..',
+       '.0010.',
+       '012320',
+       '122110',
+       '014540',
+       '.1340.',
+       '.0130.',
+       '..00..')
+WALNUT=('.0..0.',
+        '040030',
+        '034250',
+        '013454',
+        '012344',
+        '012230',
+        '.0110.',
+        '..000.')
+PALETTES=(('#401805','#6d2b08','#8e400d','#bc5b12','#ef8e25','#ffcc65'),('#56200a','#963b09','#b66105','#ec9005','#ffca28','#fff4a1'))
 
-def acorn_icon():
-    image = QPixmap(64, 64)
-    image.fill(Qt.transparent)
-    painter = QPainter(image)
-    for y, line in enumerate(ACORN):
-        for x, key in enumerate(line):
-            if key != '.':
-                painter.fillRect(8 + 8*x, 4 + 8*y, 8, 8, QColor(PALETTES[0][int(key)]))
-    painter.end()
-    return image
+PIXEL = 'Fusion Pixel 12px Mono zh_hans'
 
+PET_SIZES=range(50,201)
+PANEL_SIZES=range(75,151)
+DEFAULT_PANEL=75
 
-def load_frames():
-    path = ROOT / 'pet.png'
-    atlas = QPixmap(str(path)) if path.is_file() else QPixmap()
-    if (atlas.width(), atlas.height()) == (1536, 2288):
-        return [[atlas.copy(i*192, r*208, 192, 208).scaled(96, 104) for i in range(n)]
-                for r, n in enumerate((6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8))]
-    return [[acorn_icon()]]
+OUTLINE=((-1,-1),(0,-1),(1,-1),(-1,0),(1,0),(-1,1),(0,1),(1,1),(0,2))
 
+class Details(QWidget):
+    def __init__(self, owner):
+        super().__init__(owner, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
+        self.owner=owner
+        self.pressed=False
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setWindowTitle('Token 粮仓 · 额度详情')
+
+    def position(self):
+        q=self.owner
+        g=(QApplication.screenAt(q.pos()+QPoint(q.width()//2,q.pet_height//2)) or q.screen()).availableGeometry()
+        self.scale_factor=min(q.panel_scale,g.width()/330,(g.height()-q.pet_height)/284)
+        q.per_page=max(1,min(5,math.floor(((g.height()-q.pet_height)/self.scale_factor-180)/104+1e-7)))
+        q.page=min(q.page,q.pages()-1)
+        self.resize(round(330*self.scale_factor),round((180+104*max(1,min(q.per_page,len(q.rows))))*self.scale_factor))
+        x=q.x()+(q.width()-self.width())//2
+        preferred=q.restore_pos or q.pos()
+        y=min(preferred.y(),g.bottom()+1-self.height()-q.pet_height)
+        if not q.moved_drag():
+            if y<preferred.y():q.restore_pos=preferred
+            else:q.restore_pos=None
+            q.move(q.x(),max(g.top(),y))
+        self.move(max(g.left(),min(x,g.right()+1-self.width())),q.y()+q.pet_height)
+        self.update()
+
+    def paintEvent(self,event):self.owner.draw(self,event,True)
+    def wheelEvent(self,event):self.owner.wheelEvent(event)
+    def mousePressEvent(self,e):
+        self.pressed=e.button()==Qt.LeftButton
+        if e.button()==Qt.RightButton:self.owner.show_menu(e.globalPosition().toPoint())
+
+    def mouseReleaseEvent(self,e):
+        if not self.pressed or e.button()!=Qt.LeftButton:return
+        self.pressed=False
+        if e.position().y()>self.height()-42*self.scale_factor and e.position().x()>233*self.scale_factor:self.owner.refresh()
+        elif e.position().y()<138*self.scale_factor:self.owner.toggle_details()
+
+    def event(self,e):
+        if e.type()==QEvent.ToolTip:
+            q=self.owner
+            i=int((e.pos().y()/self.scale_factor-138)//104)
+            page=q.rows[q.page*q.per_page:(q.page+1)*q.per_page]
+            if 0<=i<len(page):
+                row=page[i]
+                lines=[alias(row)]+[name+' 重置 '+reset(w) for name,w in windows(row)]
+                QToolTip.showText(e.globalPos(),'\n'.join(lines),self)
+            else:QToolTip.showText(e.globalPos(),assess(q.rows,q.failed,datetime.now().timestamp())[3],self)
+            return True
+        return super().event(e)
 
 class Quota(QWidget):
     def __init__(self):
         super().__init__(None,Qt.Tool|Qt.FramelessWindowHint|Qt.WindowStaysOnTopHint|Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setWindowTitle('Sherly · 订阅额度')
-        self.frames=load_frames()
-        self.custom_pet=len(self.frames)>1
+        self.setWindowTitle('Token 粮仓')
+        atlas=load_atlas()
+        self.frames=[[atlas.copy(i*192,r*208,192,208) for i in range(n)]
+                     for r,n in enumerate((6,8,8,4,5,8,6,6,6,8,8))]
         self.action=0; self.index=0; self.once=False; self.hover=False
-        self.clock=QTimer(self,interval=170); self.clock.timeout.connect(self.animate)
-        if self.custom_pet: self.clock.start()
+        self.clock=QTimer(self,interval=170); self.clock.timeout.connect(self.animate); self.clock.start()
         self.setMouseTracking(True)
-        self.settings = QSettings('Sherly','QuotaPublic')
+        self.nut_icons={}
+        self.settings = QSettings(str(STATE / 'TokenGranary.ini'), QSettings.IniFormat)
+        self.pet_scale=self.read_size('petScale',PET_SIZES)
+        self.panel_scale=self.read_size('panelScale',PANEL_SIZES,DEFAULT_PANEL)
+        self.restore_pos=None; self.per_page=5
         self.rows=[]; self.open=False; self.page=0; self.drag=None
         self.note='读取中'; self.failed=False; self.setCursor(Qt.PointingHandCursor)
         self.proc=QProcess(self)
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert('TOKEN_GRANARY_CHILD', '1')
+        self.proc.setProcessEnvironment(env)
         self.proc.finished.connect(self.received)
         self.proc.errorOccurred.connect(lambda *_:self.failure())
         self.timeout=QTimer(self,singleShot=True,interval=18000)
@@ -124,16 +202,46 @@ class Quota(QWidget):
         self.timer.start()
         screen=QApplication.primaryScreen().availableGeometry()
         self.move(self.settings.value('pos',QPoint(screen.right()-268,screen.top()+80)))
-        self.fit(); self.refresh()
+        self.details=Details(self)
+        self.fit()
+        self.apply_scale_request()
+        self.scale_timer = QTimer(self, interval=1000)
+        self.scale_timer.timeout.connect(self.apply_scale_request)
+        self.scale_timer.start()
+        self.refresh()
+
+    def closeEvent(self, event):
+        event.accept()
+        QApplication.quit()
+
+    def apply_scale_request(self):
+        try:
+            request = json.loads((STATE / 'scale.json').read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError, RecursionError):
+            return
+        if not isinstance(request, dict):
+            return
+        revision = request.get('revision')
+        if not isinstance(revision, str) or not revision.strip():
+            return
+        if revision == self.settings.value('appliedScaleRevision'):
+            return
+        pet, panel = request.get('pet'), request.get('panel')
+        if type(pet) is not int or pet not in PET_SIZES:
+            return
+        if type(panel) is not int or panel not in PANEL_SIZES:
+            return
+        self.set_sizes(pet, panel, save=False)
+        self.settings.setValue('appliedScaleRevision', revision)
+        self.save_sizes()
 
     def play(self,row,once=True):
-        if not self.custom_pet: return
         self.action=row; self.index=0; self.once=once
-        self.clock.start(); self.update(self.width()//2-49,0,98,105)
+        self.clock.start(); self.update(0,0,self.width(),self.pet_height)
 
     def animate(self):
-        pt=self.mapFromGlobal(QCursor.pos())-QPoint(self.width()//2,65)
-        near=abs(pt.x())<47 and -61<pt.y()<42
+        pt=self.mapFromGlobal(QCursor.pos())-QPoint(self.width()//2,round(65*self.pet_scale))
+        near=abs(pt.x())<47*self.pet_scale and -61*self.pet_scale<pt.y()<42*self.pet_scale
         if self.moved_drag():
             self.index=(self.index+1)%len(self.frames[self.action])
         elif self.once and self.index+1<len(self.frames[self.action]):
@@ -148,7 +256,7 @@ class Quota(QWidget):
             self.index=(self.index+1)%len(self.frames[row]) if self.action==row else 0
             self.action=row; self.once=False
         self.hover=near
-        self.update(self.width()//2-49,0,98,105)
+        self.update(0,0,self.width(),self.pet_height)
 
     def moved_drag(self): return self.drag is not None and self.moved
 
@@ -156,14 +264,14 @@ class Quota(QWidget):
         if self.proc.state()!=QProcess.NotRunning: return
         if not self.moved_drag(): self.play(7)
         if not CLI.is_file():
-            self.note='缺少 Magpie'; self.failure(); return
+            self.failure(); return
         self.stage=1; self.update(); self.timeout.start(); self.proc.start(str(CLI),['accounts','--json'])
 
     def failure(self):
         self.timeout.stop(); self.failed=True
         if not self.moved_drag(): self.play(5)
         if not self.rows: self.note='读取失败' if CLI.is_file() else '缺少 Magpie'
-        self.update()
+        self.update(); self.details.update()
 
     def received(self,code,*args):
         self.timeout.stop()
@@ -189,112 +297,197 @@ class Quota(QWidget):
             self.page=min(self.page,self.pages()-1); self.fit(); self.update()
         except (ValueError,TypeError,KeyError,AttributeError): self.failure()
 
-    def pages(self): return max(1,(len(self.rows)+4)//5)
+    def pages(self): return max(1,(len(self.rows)+self.per_page-1)//self.per_page)
+
+    def read_size(self,key,choices,default=100):
+        value=self.settings.value(key,default,type=int)
+        return value/100 if value in choices else default/100
+
+    def set_sizes(self,pet,panel,save=True):
+        anchor=(self.restore_pos or self.pos())+QPoint(self.width()//2,self.pet_height)
+        self.restore_pos=None
+        if panel!=round(self.panel_scale*100):self.nut_icons.clear()
+        self.pet_scale=pet/100; self.panel_scale=panel/100
+        self.move(anchor-QPoint(max(round(268*self.panel_scale),round(96*self.pet_scale))//2,1+round(104*self.pet_scale)))
+        self.fit()
+        self.update()
+        if save:self.save_sizes()
+
+    def save_sizes(self):
+        self.settings.setValue('petScale',round(self.pet_scale*100))
+        self.settings.setValue('panelScale',round(self.panel_scale*100))
+        self.settings.setValue('pos',self.restore_pos or self.pos())
+        self.settings.sync()
 
     def fit(self):
         g=(QApplication.screenAt(self.pos()+QPoint(90,60)) or QApplication.primaryScreen()).availableGeometry()
-        right=self.x()+self.width() if self.width() in (246,356) else self.x()+246
-        self.resize(356 if self.open else 246, (304+64*min(5,len(self.rows)) if self.open else 215) - (0 if self.custom_pet else 40))
-        self.move(max(g.left(),min(right,g.right()+1)-self.width()),max(g.top(),min(self.y(),g.bottom()+1-self.height())))
-        self.setToolTip('单击收起 · 右键菜单' if self.open else '最近接单依据 Magpie 全局记录，非当前任务绑定。两项均有剩余才计入，≤10% 警告，≤20% 且备号不足时提醒。单击展开 · 右键菜单')
+        self.pet_height=1+round(104*self.pet_scale)
+        self.resize(max(round(268*self.panel_scale),round(96*self.pet_scale)),self.pet_height+round(132*self.panel_scale))
+        self.move(max(g.left(),min(self.x(),g.right()+1-self.width())),max(g.top(),min(self.y(),g.bottom()+1-self.height())))
+        if self.open:self.details.position()
+        self.setToolTip('单击打开或关闭详情 · 拖动定位 · 右键菜单')
 
-    def paintEvent(self,event):
-        p=QPainter(self); p.setRenderHint(QPainter.Antialiasing)
+    def paintEvent(self,event):self.draw(self,event,False)
+
+    def draw(self,target,event,detail_view):
+        p=QPainter(target)
         def fill(x,y,w,h,color):
             p.fillRect(QRectF(x,y,w,h),QColor(color))
-        def text(x,y,w,value,size=15,c=INK,bold=False,align=Qt.AlignLeft):
-            value=str(value)
-            f=QFont('Microsoft YaHei UI'); f.setPixelSize(size); f.setBold(bold)
-            p.setFont(f); p.setPen(QColor(c))
-            p.drawText(QRectF(x,y,w,24),align|Qt.AlignVCenter,p.fontMetrics().elidedText(value,Qt.ElideRight,w))
-        def nuts(x,y,w,kind,step=14):
-            value=percent(w)[2]*10
-            art=ACORN if kind==0 else WALNUT
-            for n in range(10):
-                amount=max(0,min(1,value-n))
-                for j,line in enumerate(art):
-                    for i,key in enumerate(line):
-                        if key=='.':continue
-                        dx=x+n*step+i*2; dy=y+j*2
-                        lit=amount>0 and j>=7-math.ceil(7*amount)
-                        c=PALETTES[kind][int(key)] if lit else '#8693aa' if key=='0' else '#cbd3df'
-                        fill(dx,dy,2,2,c)
+        ink,pale,gold,night=('#43261e','#43261e','#793811','#141729') if detail_view else ('#fff5dc','#c4cfe8','#ffce77','#141729')
         right=Qt.AlignRight; center=Qt.AlignHCenter
+        font=QFont(PIXEL)
+        scale=target.scale_factor if detail_view else self.panel_scale
+        font.setPixelSize(round(24*scale))
+        font.setStyleStrategy(QFont.NoAntialias if font.pixelSize()%12==0 else QFont.PreferAntialias)
+        font.setHintingPreference(QFont.PreferNoHinting)
+        p.setFont(font)
+        def text(x,y,w,value,color=ink,align=Qt.AlignLeft,outline=False):
+            p.save()
+            area=p.transform().mapRect(QRectF(x,y,w,26)).toRect()
+            p.resetTransform()
+            rect=QRectF(area);flags=align|Qt.AlignVCenter
+            w=area.width()
+            value=p.fontMetrics().elidedText(str(value),Qt.ElideRight,w)
+            p.setPen(QColor(night))
+            for dx,dy in (OUTLINE if outline and not detail_view else ()):
+                p.drawText(rect.translated(dx,dy),flags,value)
+            p.setPen(QColor(color));p.drawText(rect,flags,value)
+            p.restore()
+        def panel(x,y,w,h,bg,edge,shade):
+            fill(x,y,w,h,shade);fill(x,y,w-2,h-2,edge);fill(x+2,y+2,w-4,h-4,bg)
+        def bar(x,y,w,kind):
+            remaining=percent(w)[2]*10
+            art=ACORN if kind==0 else WALNUT
+            tr=p.transform();size=round(14*scale);height=round(18*scale)
+            p.save();p.resetTransform()
+            for n in range(10):
+                levels=max(0,min(height,math.ceil(height*(remaining-n))))
+                key=(kind,levels,detail_view,size,height)
+                if key not in self.nut_icons:
+                    sprite=QPixmap(size,height);sprite.fill(Qt.transparent);brush=QPainter(sprite)
+                    empty=('#996233','#b47e44','#b47e44','#d5a66b','#d5a66b','#eabe80') if detail_view else ('#17172c','#404159','#404159','#686d84','#686d84','#83889f')
+                    for py in range(height):
+                        line=art[int((py+0.5)*len(art)/height)]
+                        palette=PALETTES[kind] if py>=height-levels else empty
+                        for px in range(size):
+                            ch=line[int((px+0.5)*len(line)/size)]
+                            if ch!='.':brush.fillRect(px,py,1,1,QColor(palette[int(ch)]))
+                    brush.end()
+                    self.nut_icons[key]=sprite
+                p.drawPixmap(tr.map(QPoint(x+n*17,y)),self.nut_icons[key])
+            p.restore()
+        def quota_lines(row,x,y):
+            for k,(label,w) in enumerate(windows(row)[:3]):
+                top=y+k*28
+                pct,color,_=percent(w)
+                text(x,top,51,label,pale,outline=True)
+                bar(x+36,top+4,w,k%2)
+                text(x+207,top,59,pct,colors.get(color,ink),right,True)
+        colors={RED:'#a4271a',ORANGE:'#914010',BLUE:gold} if detail_view else {RED:'#ff9999',ORANGE:'#ffbe73',BLUE:'#aadaff'}
         a,count,title,hint,col=assess(self.rows,self.failed,datetime.now().timestamp())
         if not self.rows and not self.failed and self.note=='读取中':
             count,title,hint,col='CODEX','读取中…','',MUTED
-        W=self.width()
-        if self.custom_pet:
-            p.drawPixmap((W-96)//2,1,self.frames[self.action][self.index])
-        else:
-            p.drawPixmap((W-64)//2,1,self.frames[0][0])
-        top=105 if self.custom_pet else 65
-        if event.rect().bottom()<top:
-            p.end();return
-        p.translate(0,top)
-        if not self.rows and self.failed:
-            title='检查 Magpie 安装' if not CLI.is_file() else '读取失败 · 请刷新'
-        fill(0,0,W,self.height()-top,PAPER)
-        fill(0,0,W,2,'#ffffff');fill(0,2,2,self.height()-top-4,'#ced6e1')
-        fill(W-2,2,2,self.height()-top-4,'#74819b');fill(0,self.height()-top-2,W,2,'#515e79')
-        fill(2,2,W-4,25,'#22506b96')
-        text(9,2,137,'最近接单 '+(alias(a) if a else '—'),15,INK,True)
-        text(W-101,2,92,count,15,MUTED,False,right)
-        for i,(label,w) in enumerate(windows(a or {'agent':'codex'})):
-            pct,color,_=percent(w);y=29+26*i
-            text(10,y,32,'5h' if i==0 else '周',16,INK,True)
-            nuts(39,y+5,w,i)
-            text(177,y,60,pct,19,color,True,right)
-            if self.open:text(239,y,106,reset(w),15,MUTED,False,right)
         if title=='余量低 · 可能中断':
-            decision='可能中断，换 '+hint.split()[-1] if '建议换' in hint else '备号也偏低，可能中断' if '也偏低' in hint else '无备号，建议保存进度'
-        elif title.startswith('接单号不可用'):decision='已用尽，未接续就换 '+hint.split()[-1]
+            decision='可能中断 换 '+hint.split()[-1] if '建议换' in hint else '备号也偏低，可能中断' if '也偏低' in hint else '无备号，建议保存进度'
+        elif title.startswith('接单号不可用'):decision='已耗尽 可换 '+hint.split()[-1]
         elif title.startswith('额度耗尽'):decision='已耗尽，可能中断'
-        elif title=='当前用号未确认':decision='用号未确认 · '+hint
+        elif title=='当前用号未确认':decision='未确认 '+hint.replace('余量最多','优选')
         else:decision=title
-        text(9,81,W-18,decision,16,col,True,center)
-        if self.open:
-            served=stamp(a.get('lastServedAt'))
-            detail=hint
-            if title in ('余量低 · 可能中断','接单号不可用 · 可能中断','当前用号未确认') and served:
-                detail='最近接单时间  '+datetime.fromtimestamp(served).strftime('%m/%d %H:%M:%S')
-            text(9,107,338,detail,15,MUTED,False,center)
-            fill(2,133,352,31,'#24506b96')
-            text(11,136,100,'订阅账号',15,INK,True)
-            text(116,136,110,'5h 剩余',15,INK,True,center)
-            text(235,136,110,'周剩余',15,INK,True,center)
-            for i,row in enumerate(self.rows[self.page*5:self.page*5+5]):
-                y=165+i*64; ws=windows(row)
-                if row is a:fill(2,y,4,62,BLUE)
+        if detail_view:
+            p.save();p.scale(target.scale_factor,target.scale_factor)
+            H=180+104*max(1,min(self.per_page,len(self.rows)))
+            panel(0,0,330,H,'#a45525','#f3a542','#5b2c21')
+            panel(8,8,314,H-16,'#f7d99c','#623119','#ffcd77')
+            for px in (3,321):
+                for py in (5,132,H-43,H-11):
+                    fill(px,py,6,6,'#512b1f');fill(px,py,4,3,'#ffe299')
+            p.restore()
+        else:
+            width=round(96*self.pet_scale)
+            p.setRenderHint(QPainter.SmoothPixmapTransform,self.pet_scale not in (0.5,1,2))
+            p.drawPixmap((self.width()-width)//2,1,width,self.pet_height-1,self.frames[self.action][self.index])
+            if self.open or event.rect().bottom()<self.pet_height:
+                p.end();return
+        p.save()
+        x=(self.width()-round(268*self.panel_scale))//2
+        if detail_view:
+            margin=round(12*target.scale_factor)
+            x=max(margin,min(x+self.x()-target.x(),target.width()-round(268*self.panel_scale)-margin))
+        p.translate(x,round(12*self.panel_scale)+(0 if detail_view else self.pet_height));p.scale(self.panel_scale,self.panel_scale)
+        fill(0,0,268,120,'#01000000')
+        text(2,5,131,'最近 '+(alias(a) if a else '—'),gold,outline=True)
+        text(130,5,136,count.replace('有余量','可用'),ink,right,True)
+        quota_lines(a or {'agent':'codex'},0,34)
+        text(1,91,266,decision,colors.get(col,ink),center,True)
+        p.restore()
+        if detail_view:
+            p.scale(target.scale_factor,target.scale_factor)
+            rows=self.rows[self.page*self.per_page:(self.page+1)*self.per_page]
+            if not rows:text(15,176,300,self.note,gold,center)
+            for i,row in enumerate(rows):
+                y=138+i*104;ws=windows(row)
                 if row['agent']=='codex':
-                    text(11,y+3,102,alias(row),17,INK,True)
-                    state='已停用' if row.get('on') is False else '最近接单' if row is a else 'Codex'
-                    text(11,y+28,102,state,15,MUTED)
-                    for k,(x,(_,w)) in enumerate(zip((116,235),ws)):
-                        pct,color,_=percent(w)
-                        text(x,y+1,110,pct,17,color,True,center)
-                        p.save();p.translate(x+4,y+24);p.scale(.75,1);nuts(0,0,w,k);p.restore()
-                        text(x,y+38,110,reset(w),15,MUTED,False,center)
+                    panel(17,y,296,100,'#ffe9b7' if row is a else '#f1c986','#af693a','#ffebaa')
+                    fill(20,y+3,290,29,'#e7af64')
+                    text(27,y+4,92,alias(row))
+                    state='已停用' if row.get('on') is False else '最近接单' if row is a else '5h 重置 '+reset(ws[0][1])[-5:]
+                    text(117,y+4,184,state,gold,right)
+                    quota_lines(row,31,y+36)
                 else:
-                    text(11,y+2,200,row['agent'].title()+'  '+alias(row),15,INK,True)
-                    if not ws:text(11,y+27,300,'暂无数据')
-                    for j,(name,w) in enumerate(ws[:3]):
-                        pct,color,_=percent(w);x=11+j*115
-                        text(x,y+27,108,name+' '+pct,15,color,True)
-                    if ws:text(210,y+2,135,reset(ws[0][1]),15,MUTED,False,right)
-                fill(10,y+62,336,1,'#46536a90')
-            y=self.height()-top-29
-            footer='滚轮翻页 %s/%s'%(self.page+1,self.pages()) if self.pages()>1 else '下排为重置时间'
-            text(10,y,265,footer+'  ·  '+('旧数据' if self.failed else self.note),15,MUTED)
-            text(277,y,68,'刷新',15,BLUE,True,right)
+                    fill(18,y+1,294,3,'#b17140')
+                    text(21,y+11,151,row['agent'].title(),gold)
+                    for j,(label,w) in enumerate(sorted(ws,key=lambda item:item[0]!='合计')[:3]):
+                        pct,c,_=percent(w)
+                        text(174 if j!=1 else 21,y+(11 if j==0 else 41),135,label+' '+pct,colors.get(c,ink),right if j!=1 else Qt.AlignLeft)
+                    if not ws:text(21,y+41,282,'暂无数据',gold)
+                    elif row is rows[-1] and a:
+                        times=' / '.join(reset(w)[-5:] for _,w in windows(a))
+                        text(15,y+71,300,alias(a)+'  '+times,gold,center)
+            footer='滚轮 %s/%s'%(self.page+1,self.pages()) if self.pages()>1 else '更新 '+self.note
+            text(21,H-38,210,'数据待更新' if self.failed else footer,gold)
+            text(241,H-38,68,'刷新',gold,right)
         p.end()
 
     def mousePressEvent(self,e):
         if e.button()==Qt.LeftButton:
             self.drag=(e.globalPosition().toPoint(),self.pos()); self.moved=False
         elif e.button()==Qt.RightButton:
-            menu=QMenu(self);menu.addAction('立即刷新',self.refresh);menu.addAction('退出浮窗',QApplication.quit)
-            menu.exec(e.globalPosition().toPoint());menu.deleteLater()
+            self.show_menu(e.globalPosition().toPoint())
+
+    def show_menu(self,pos):
+        menu=QMenu(self)
+        menu.addAction('收起额度详情' if self.open else '查看额度详情',self.toggle_details)
+        menu.addAction('立即刷新',self.refresh)
+        menu.addSeparator()
+        def add_scale(label,choices,current,is_pet):
+            action=QWidgetAction(menu)
+            row=QWidget(menu);layout=QHBoxLayout(row)
+            layout.setContentsMargins(12,5,12,5)
+            layout.addWidget(QLabel(label,row))
+            slider=QSlider(Qt.Horizontal,row)
+            slider.setAccessibleName(label)
+            slider.setRange(choices.start,choices.stop-1)
+            slider.setSingleStep(1);slider.setPageStep(5)
+            slider.setValue(round(current*100));slider.setFixedWidth(156)
+            slider.setStyleSheet('QSlider::groove:horizontal{height:6px;background:#d8b17a;border:1px solid #966139} QSlider::sub-page:horizontal{background:#ac5d28} QSlider::handle:horizontal{width:12px;margin:-6px 0;background:#ffda91;border:2px solid #703b1d}')
+            number=QLabel(f'{slider.value()}%',row);number.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
+            number.setFixedWidth(number.fontMetrics().horizontalAdvance('200%')+6)
+            layout.addWidget(slider);layout.addWidget(number)
+            def preview(value):
+                number.setText(f'{value}%')
+                pet=value if is_pet else round(self.pet_scale*100)
+                panel=round(self.panel_scale*100) if is_pet else value
+                self.set_sizes(pet,panel,save=False)
+            slider.valueChanged.connect(preview)
+            slider.sliderReleased.connect(self.save_sizes)
+            action.setDefaultWidget(row);menu.addAction(action)
+        add_scale('松鼠大小',PET_SIZES,self.pet_scale,True)
+        add_scale('面板大小',PANEL_SIZES,self.panel_scale,False)
+        menu.addAction('恢复默认大小',lambda:self.set_sizes(100,DEFAULT_PANEL))
+        menu.addSeparator();menu.addAction('退出浮窗',QApplication.quit)
+        menu.exec(pos)
+        self.save_sizes()
+        menu.deleteLater()
 
     def mouseMoveEvent(self,e):
         if self.drag:
@@ -303,22 +496,85 @@ class Quota(QWidget):
             if self.moved:
                 row=1 if d.x()>=0 else 2
                 if row!=self.action:self.play(row,False)
+                self.restore_pos=None
                 self.move(self.drag[1]+d)
+                if self.open:self.details.position()
 
     def mouseReleaseEvent(self,e):
         if not self.drag or e.button()!=Qt.LeftButton:return
         self.drag=None
         if self.moved:
-            self.play(0,False); self.fit(); self.settings.setValue('pos',self.pos()+QPoint(self.width()-246,0))
-        elif self.open and e.position().y()>self.height()-34 and e.position().x()>276:self.refresh()
-        else:
-            self.open=not self.open;self.page=0;self.fit();self.play(3 if self.open else 4);self.update()
+            self.play(0,False); self.fit(); self.settings.setValue('pos',self.restore_pos if self.restore_pos is not None else self.pos())
+        else:self.toggle_details()
+
+    def toggle_details(self):
+        self.open=not self.open
+        self.page=0
+        if self.open:self.details.position()
+        self.details.setVisible(self.open)
+        if not self.open and self.restore_pos is not None:
+            self.move(self.restore_pos)
+            self.restore_pos=None
+            self.fit()
+        self.play(3 if self.open else 4)
+        self.update()
 
     def wheelEvent(self,e):
-        if self.open:self.page=max(0,min(self.pages()-1,self.page-(1 if e.angleDelta().y()>0 else -1)));self.update()
+        if self.open:self.page=max(0,min(self.pages()-1,self.page-(1 if e.angleDelta().y()>0 else -1)));self.details.update()
 
-if __name__=='__main__':
-    app=QApplication(sys.argv);app.setWindowIcon(QIcon(acorn_icon()))
-    lock=QLockFile(str(ROOT/'sherly_quota.lock'))
-    if lock.tryLock(0):
-        window=Quota();window.show();app.exec();lock.unlock()
+
+def watch_launcher(app, args):
+    if not args.stdin_eof_exit and args.parent_pid is None:
+        return True
+    parent = None
+    try:
+        if args.parent_pid is not None:
+            if not 0 < args.parent_pid <= 0xffffffff:
+                return False
+            parent = win.OpenProcess(win.SYNCHRONIZE, False, args.parent_pid)
+            app.aboutToQuit.connect(lambda: win.CloseHandle(parent))
+        pipe = win.GetStdHandle(win.STD_INPUT_HANDLE) if args.stdin_eof_exit else None
+    except OSError:
+        return False
+
+    def check():
+        try:
+            if parent and win.WaitForSingleObject(parent, 0) != win.WAIT_TIMEOUT:
+                app.quit()
+                return
+            if args.stdin_eof_exit:
+                win.PeekNamedPipe(pipe, 0)
+        except (OSError, TypeError):
+            app.quit()
+
+    timer = QTimer(app, interval=250)
+    timer.timeout.connect(check)
+    timer.start()
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--parent-pid', type=int)
+    parser.add_argument('--stdin-eof-exit', action='store_true')
+    args = parser.parse_args()
+    STATE.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(STATE / 'TokenGranary.lock'))
+    if not lock.tryLock(0):
+        return 0
+    try:
+        app = QApplication([sys.argv[0]])
+        app.setApplicationName('TokenGranary')
+        if not watch_launcher(app, args):
+            return 0
+        app.setWindowIcon(QIcon(str(ASSETS / 'granary.ico')))
+        QFontDatabase.addApplicationFont(str(ASSETS / 'pixel.ttf'))
+        window = Quota()
+        window.show()
+        return app.exec()
+    finally:
+        lock.unlock()
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Token 粮仓</title><link rel="stylesheet" href="style.css"></head>
+<body><main>
+<header><img src="icon.png" alt="" width="82" height="82"><div><h1>Token 粮仓</h1><p>桌面额度监控 · Windows x64</p></div></header>
+<form><fieldset id="settings" disabled>
+<label class="switch">显示桌面松鼠<input type="checkbox" id="visible" checked></label>
+<label for="pet">松鼠大小 <output for="pet" id="petValue"></output></label>
+<input type="range" id="pet" min="50" max="200" value="100">
+<label for="panel">面板大小 <output for="panel" id="panelValue"></output></label>
+<input type="range" id="panel" min="75" max="150" value="75">
+<p>滑块显示本页上次提交的比例。桌面右键调整的大小会保留，直到你重新提交比例。</p>
+<div class="buttons"><button type="submit">应用设置</button><button type="button" id="defaults">恢复默认值</button></div>
+</fieldset></form>
+<p role="status" id="message">正在连接 Magpie…</p>
+<section><h2>怎么看额度？</h2><p>橡果代表 5 小时余量，金色核桃代表每周余量。每颗占 10%，读数以右侧百分比为准。</p><p>单击松鼠展开账号，悬停查看重置时间。右键可刷新和缩放。风险提示仅供参考，不会自动切换账号。</p></section>
+</main><script src="app.js"></script></body></html>

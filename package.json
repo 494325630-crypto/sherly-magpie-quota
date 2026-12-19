@@ -1,0 +1,49 @@
+{
+  "name": "magpie-token-granary",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "description": "Token 粮仓 · Magpie Windows 额度桌宠，查看 Codex 订阅余量、重置时间和换号建议。",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/494325630-crypto/sherly-magpie-quota.git"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "quota",
+    "desktop-pet",
+    "codex"
+  ],
+  "files": [
+    "index.mjs",
+    "page",
+    "bin/TokenGranary.exe",
+    "assets/LICENSE-OFL.txt",
+    "README.md",
+    "NOTICE.md",
+    "licenses"
+  ],
+  "magpie": {
+    "name": "Token 粮仓",
+    "icon": "https://raw.githubusercontent.com/494325630-crypto/sherly-magpie-quota/main/page/icon.png",
+    "summary": {
+      "zh": "Windows 像素松鼠桌宠，用坚果显示 Codex 5 小时和每周余量，查看多账号、重置时间、中断风险及换号建议。",
+      "en": "Windows squirrel desktop pet with Codex quota bars, account resets and low-quota warnings."
+    },
+    "permissions": [],
+    "page": {
+      "title": "Token 粮仓",
+      "titles": {
+        "zh": "Token 粮仓",
+        "en": "Token Granary"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg"
+    }
+  }
+}

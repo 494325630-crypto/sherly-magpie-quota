@@ -2,13 +2,13 @@
 
 **一只帮你看管 AI 订阅额度的桌面松鼠。** 在 Windows 桌面上看 [Magpie](https://github.com/yetone/magpie) 最近用了哪个账号、还剩多少额度、什么时候重置。准备跑长任务时，点一下松鼠就能比较备用账号。
 
-> **发布状态**　Magpie 插件版开发中，暂未上架。现在可以[运行独立浮窗版](#运行独立浮窗版)。本项目由社区独立维护。
+**Windows x64 · 社区插件 · 无需安装 Python**　[安装方式](#安装方式) · [桌宠设置](#桌宠设置) · [独立运行](#独立运行)
 
 ## 打开粮仓
 
-![新版界面预览：左上是桌面常驻的松鼠和坚果条，左下是低额度换号提示，右侧是四个 Codex 账号和 WorkBuddy 积分的木质面板](granary.png)
+![界面预览：左上是桌面常驻的松鼠和坚果条，左下是低额度换号提示，右侧是四个 Codex 账号和 WorkBuddy 积分的木质面板](granary.png)
 
-上图来自新版开发预览，账号、额度和时间均为模拟数据。常驻区背景透明，图中加了深色背景方便阅读。
+上图为实际界面，账号、额度和时间均为模拟数据。常驻区背景透明，图中加了深色背景方便阅读。
 
 ### 怎么看这两排坚果？
 
@@ -34,7 +34,27 @@
 
 浮窗每 30 秒通过本机 Magpie CLI 查询 `magpie accounts --json` 和 `magpie quota --json`。最近接单依据全局 `lastServedAt` 判断，多任务并行时可能与当前会话不同。风险提示无法预估单个任务还要消耗多少额度。
 
-## 桌宠和操作 · 新版预览
+## 安装方式
+
+在 Windows 上安装 [Magpie](https://github.com/yetone/magpie)，登录订阅并确认能在 Magpie 中查看额度。进入 **插件 → 发现 → 非官方插件 · GitHub**，搜索 **Token 粮仓**。如果搜索结果还没刷新，可直接在 PowerShell 中安装同一仓库：
+
+```powershell
+magpie plugin add github:494325630-crypto/sherly-magpie-quota
+```
+
+在 Magpie 里启用插件并保持应用运行。首次加载需要几秒钟。若桌宠没有出现，在已安装插件里关闭再启用。仓库包含 Windows 桌面程序，安装前请确认来源。应用没有代码签名，Windows 可能显示未知发布者提示。
+
+## 桌宠设置
+
+在 Magpie 侧栏打开 **Token 粮仓**，可显示或隐藏桌宠、设置大小。也可以直接右键桌宠拖动滑块。设置页显示的是上次从该页提交的比例。
+
+<details>
+<summary>查看 Magpie 侧栏设置页</summary>
+
+![桌宠显示开关、松鼠大小与面板大小](settings.png)
+
+</details>
+
 
 ![松鼠待机眨眼动画](sherly-blink.gif)　![右键菜单，松鼠大小和面板大小可分别拖动调整](controls.png)
 
@@ -47,33 +67,44 @@
 | 右键打开菜单 | 立即刷新、调节大小、恢复默认大小或退出 |
 | 拖动两条滑块 | 松鼠 50%–200%，面板 75%–150%，分别按 1% 调节，实时预览并保存 |
 
-新版松鼠有 73 帧动画，支持 16 个方向的视线跟随。上面的 GIF 是三帧待机片段。
+松鼠有 73 帧动画，支持 16 个方向的视线跟随。上面的 GIF 是三帧待机片段。
 
-## 运行独立浮窗版
+## 独立运行
 
-**当前仓库提供独立运行的 Python 浮窗。** 它使用内置橡果图标，支持额度查询、账号展开、风险提醒和自定义桌宠。上图的木质面板、内置动态松鼠和缩放滑块尚未包含在这个版本中。
+也可以从 [Releases](https://github.com/494325630-crypto/sherly-magpie-quota/releases) 下载 Windows x64 压缩包，解压后双击 `TokenGranary.exe`。独立版也需要本机 Magpie。插件和独立版共用位置与缩放设置，同一时间只显示一只松鼠。切换运行方式前请先退出原来的浮窗。
 
-![当前可运行版本的实际界面，使用模拟账号](preview.png)
+默认查找 `%LOCALAPPDATA%\Programs\magpie\magpie.com`。自定义安装可用环境变量 `TOKEN_GRANARY_CLI` 指向 magpie.com 的绝对路径。
 
-1. 在 Windows 上安装 [Magpie 桌面版](https://usemagpie.ai/)，登录订阅，确认 Magpie 可以显示额度。
-2. 安装 Python 3.11 或兼容的更新版本，下载并解压[仓库源码](https://github.com/494325630-crypto/sherly-magpie-quota/archive/refs/heads/main.zip)。
-3. 在解压后的项目目录打开 PowerShell，执行以下命令。
+<details>
+<summary>从源码运行或重新打包</summary>
+
+在仓库目录打开 PowerShell。构建环境为 Windows x64、Python 3.14、PySide6 6.11.1 和 PyInstaller 6.22.0。
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\pythonw.exe .\sherly_quota.pyw
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+pythonw .\sherly_quota.pyw
+# 仅在需要重新打包时执行以下命令
+python -m pip install pyinstaller==6.22.0
+.\build.ps1
 ```
 
-下次只需执行最后一行。没有出现窗口时，用同目录的 `python.exe` 替换 `pythonw.exe` 查看错误。脚本默认从 `%LOCALAPPDATA%\Programs\magpie\magpie.com` 读取数据，自定义安装请修改脚本开头的 `CLI` 路径。
+构建结果位于 `bin/TokenGranary.exe`。[第三方组件和许可证](NOTICE.md)
+
+</details>
 
 <details>
 <summary>如何换成自己的桌宠？</summary>
 
-将你有权使用的透明图集命名为 `pet.png`，放在脚本旁并重启。未提供图集或尺寸不符时会显示默认橡果。
+将你有权使用的透明图集命名为 `pet.png`，放到 `%LOCALAPPDATA%\TokenGranary` 并重启桌宠。未提供图集或尺寸不符时显示内置松鼠。
 
 图集为 1536 × 2288 像素，8 列 11 行，单帧 192 × 208 像素。每行从左到右读取，依次为待机 6 帧、右拖 8 帧、左拖 8 帧、招手 4 帧、悬停 5 帧、失败 8 帧、等待 6 帧、工作 6 帧、检查 6 帧、视线 8 + 8 帧。视线从正上方开始顺时针排列。
 
 </details>
 
-**隐私提醒**　浮窗只读取本机 Magpie 提供的额度和账号状态，无需另填密钥。账号名会显示前三个字符，分享自己的截图前请检查账号和额度信息。
+## 本机数据与卸载
+
+桌宠通过本机 Magpie CLI 读取订阅信息，不上传账号或额度。账号显示前三个字符，分享截图前请检查。插件检查本机 Magpie 插件登记文件中自己的启用状态和选项，以便在停用或移除时退出。
+
+在 Magpie 的已安装插件中移除即可。位置、缩放、自定义图集及运行副本保留在 `%LOCALAPPDATA%\TokenGranary`，需要清理时先退出桌宠并备份自己的 `pet.png`。
