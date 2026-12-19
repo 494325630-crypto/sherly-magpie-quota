@@ -41,7 +41,23 @@ def reset(w):
     try:
         dt = datetime.fromisoformat(w['resetsAt']).astimezone()
         return dt.strftime('%H:%M' if dt.date()==datetime.now().date() else '%m/%d %H:%M')
-    except (KeyError,ValueError,TypeError): return '—'
+    except (KeyError,ValueError,TypeError,OverflowError,OSError): return '—'
+
+def reset_label(w):
+    try:
+        dt = datetime.fromisoformat(w['resetsAt']).astimezone()
+    except (KeyError, ValueError, TypeError, OverflowError, OSError):
+        return '—'
+    days = (dt.date() - datetime.now().date()).days
+    day = {0: '今天', 1: '明天'}.get(days, dt.strftime('%m/%d'))
+    return day + dt.strftime(' %H:%M')
+
+def account_state(row, recent):
+    if row.get('on') is False: return '已停用'
+    empty = [label for label, w in windows(row) if w.get('remaining') == 0]
+    if empty: return '/'.join(empty) + ' 已耗尽'
+    if not row.get('on') or room(row) is None: return '待更新'
+    return '最近消耗' if row is recent else '可用'
 
 def windows(a):
     ws = a.get('windows') or []
@@ -123,6 +139,11 @@ DEFAULT_PANEL=75
 OUTLINE=((-1,-1),(0,-1),(1,-1),(-1,0),(1,0),(-1,1),(0,1),(1,1),(0,2))
 
 class Details(QWidget):
+    def panel_height(self, count):
+        rows = self.owner.rows
+        short_last = len(rows) == count and rows[-1]['agent'] != 'codex'
+        return self.rows_top + 104 * count + 42 - (28 if short_last else 0)
+
     def __init__(self, owner):
         super().__init__(owner, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
         self.owner=owner
@@ -133,10 +154,15 @@ class Details(QWidget):
     def position(self):
         q=self.owner
         g=(QApplication.screenAt(q.pos()+QPoint(q.width()//2,q.pet_height//2)) or q.screen()).availableGeometry()
-        self.scale_factor=min(q.panel_scale,g.width()/330,(g.height()-q.pet_height)/284)
-        q.per_page=max(1,min(5,math.floor(((g.height()-q.pet_height)/self.scale_factor-180)/104+1e-7)))
+        self.rows_top = q.summary_height + 2
+        available = g.height() - q.pet_height
+        self.scale_factor = min(q.panel_scale, g.width()/330, available/self.panel_height(1))
+        q.per_page = min(5, max(1, len(q.rows)))
+        while q.per_page > 1 and round(self.panel_height(q.per_page)*self.scale_factor) > available:
+            q.per_page -= 1
         q.page=min(q.page,q.pages()-1)
-        self.resize(round(330*self.scale_factor),round((180+104*max(1,min(q.per_page,len(q.rows))))*self.scale_factor))
+        self.logical_height = self.panel_height(q.per_page)
+        self.resize(round(330*self.scale_factor), round(self.logical_height*self.scale_factor))
         x=q.x()+(q.width()-self.width())//2
         preferred=q.restore_pos or q.pos()
         y=min(preferred.y(),g.bottom()+1-self.height()-q.pet_height)
@@ -157,12 +183,12 @@ class Details(QWidget):
         if not self.pressed or e.button()!=Qt.LeftButton:return
         self.pressed=False
         if e.position().y()>self.height()-42*self.scale_factor and e.position().x()>233*self.scale_factor:self.owner.refresh()
-        elif e.position().y()<138*self.scale_factor:self.owner.toggle_details()
+        elif e.position().y()<self.rows_top*self.scale_factor:self.owner.toggle_details()
 
     def event(self,e):
         if e.type()==QEvent.ToolTip:
             q=self.owner
-            i=int((e.pos().y()/self.scale_factor-138)//104)
+            i=int((e.pos().y()/self.scale_factor-self.rows_top)//104)
             page=q.rows[q.page*q.per_page:(q.page+1)*q.per_page]
             if 0<=i<len(page):
                 row=page[i]
@@ -271,7 +297,7 @@ class Quota(QWidget):
         self.timeout.stop(); self.failed=True
         if not self.moved_drag(): self.play(5)
         if not self.rows: self.note='读取失败' if CLI.is_file() else '缺少 Magpie'
-        self.update(); self.details.update()
+        self.fit(); self.update()
 
     def received(self,code,*args):
         self.timeout.stop()
@@ -321,8 +347,11 @@ class Quota(QWidget):
 
     def fit(self):
         g=(QApplication.screenAt(self.pos()+QPoint(90,60)) or QApplication.primaryScreen()).availableGeometry()
+        self.summary = assess(self.rows, self.failed, datetime.now().timestamp())
+        self.warning = self.summary[4] != BLUE and (self.failed or bool(self.rows))
+        self.summary_height = 164 + (28 if self.warning else 0)
         self.pet_height=1+round(104*self.pet_scale)
-        self.resize(max(round(268*self.panel_scale),round(96*self.pet_scale)),self.pet_height+round(132*self.panel_scale))
+        self.resize(max(round(268*self.panel_scale),round(96*self.pet_scale)),self.pet_height+round(self.summary_height*self.panel_scale))
         self.move(max(g.left(),min(self.x(),g.right()+1-self.width())),max(g.top(),min(self.y(),g.bottom()+1-self.height())))
         if self.open:self.details.position()
         self.setToolTip('单击打开或关闭详情 · 拖动定位 · 右键菜单')
@@ -347,7 +376,12 @@ class Quota(QWidget):
             p.resetTransform()
             rect=QRectF(area);flags=align|Qt.AlignVCenter
             w=area.width()
-            value=p.fontMetrics().elidedText(str(value),Qt.ElideRight,w)
+            value=str(value)
+            fitted = p.font()
+            while p.fontMetrics().horizontalAdvance(value) > w and fitted.pixelSize() > round(16*scale):
+                fitted.setPixelSize(fitted.pixelSize()-1)
+                p.setFont(fitted)
+            value=p.fontMetrics().elidedText(value,Qt.ElideRight,w)
             p.setPen(QColor(night))
             for dx,dy in (OUTLINE if outline and not detail_view else ()):
                 p.drawText(rect.translated(dx,dy),flags,value)
@@ -355,12 +389,12 @@ class Quota(QWidget):
             p.restore()
         def panel(x,y,w,h,bg,edge,shade):
             fill(x,y,w,h,shade);fill(x,y,w-2,h-2,edge);fill(x+2,y+2,w-4,h-4,bg)
-        def bar(x,y,w,kind):
-            remaining=percent(w)[2]*10
+        def bar(x,y,w,kind,step=33):
+            remaining=percent(w)[2]*5
             art=ACORN if kind==0 else WALNUT
-            tr=p.transform();size=round(14*scale);height=round(18*scale)
+            tr=p.transform();size=round(19*scale);height=round(23*scale)
             p.save();p.resetTransform()
-            for n in range(10):
+            for n in range(5):
                 levels=max(0,min(height,math.ceil(height*(remaining-n))))
                 key=(kind,levels,detail_view,size,height)
                 if key not in self.nut_icons:
@@ -374,17 +408,17 @@ class Quota(QWidget):
                             if ch!='.':brush.fillRect(px,py,1,1,QColor(palette[int(ch)]))
                     brush.end()
                     self.nut_icons[key]=sprite
-                p.drawPixmap(tr.map(QPoint(x+n*17,y)),self.nut_icons[key])
+                p.drawPixmap(tr.map(QPoint(x+n*step,y)),self.nut_icons[key])
             p.restore()
         def quota_lines(row,x,y):
             for k,(label,w) in enumerate(windows(row)[:3]):
                 top=y+k*28
                 pct,color,_=percent(w)
                 text(x,top,51,label,pale,outline=True)
-                bar(x+36,top+4,w,k%2)
+                bar(x+43,top+1,w,k%2)
                 text(x+207,top,59,pct,colors.get(color,ink),right,True)
         colors={RED:'#a4271a',ORANGE:'#914010',BLUE:gold} if detail_view else {RED:'#ff9999',ORANGE:'#ffbe73',BLUE:'#aadaff'}
-        a,count,title,hint,col=assess(self.rows,self.failed,datetime.now().timestamp())
+        a,count,title,hint,col=self.summary
         if not self.rows and not self.failed and self.note=='读取中':
             count,title,hint,col='CODEX','读取中…','',MUTED
         if title=='余量低 · 可能中断':
@@ -395,11 +429,11 @@ class Quota(QWidget):
         else:decision=title
         if detail_view:
             p.save();p.scale(target.scale_factor,target.scale_factor)
-            H=180+104*max(1,min(self.per_page,len(self.rows)))
+            H=target.logical_height
             panel(0,0,330,H,'#a45525','#f3a542','#5b2c21')
             panel(8,8,314,H-16,'#f7d99c','#623119','#ffcd77')
             for px in (3,321):
-                for py in (5,132,H-43,H-11):
+                for py in (5,target.rows_top-7,H-43,H-11):
                     fill(px,py,6,6,'#512b1f');fill(px,py,4,3,'#ffe299')
             p.restore()
         else:
@@ -412,27 +446,43 @@ class Quota(QWidget):
         x=(self.width()-round(268*self.panel_scale))//2
         if detail_view:
             margin=round(12*target.scale_factor)
-            x=max(margin,min(x+self.x()-target.x(),target.width()-round(268*self.panel_scale)-margin))
-        p.translate(x,round(12*self.panel_scale)+(0 if detail_view else self.pet_height));p.scale(self.panel_scale,self.panel_scale)
-        fill(0,0,268,120,'#01000000')
-        text(2,5,131,'最近 '+(alias(a) if a else '—'),gold,outline=True)
-        text(130,5,136,count.replace('有余量','可用'),ink,right,True)
-        quota_lines(a or {'agent':'codex'},0,34)
-        text(1,91,266,decision,colors.get(col,ink),center,True)
+            x=max(margin,min(x+self.x()-target.x(),target.width()-round(268*scale)-margin))
+        p.translate(x,round(12*scale)+(0 if detail_view else self.pet_height));p.scale(scale,scale)
+        fill(0,0,268,self.summary_height-12,'#01000000')
+        text(2,5,157,'最近消耗 '+(alias(a) if a else '—'),gold,outline=True)
+        text(167,5,99,count.replace('有余量','可用'),ink,right,True)
+        current=a or {'agent':'codex'}
+        quota_lines(current,0,34)
+        for k,(label,w) in enumerate(windows(current) if a else []):
+            text(12,94+28*k,90,label+' 重置',gold,outline=True)
+            text(104,94+28*k,151,reset_label(w),gold,right,True)
+        if self.warning:
+            text(1,150,266,decision,colors.get(col,ink),center,True)
+        elif not a:
+            text(1,94,266,decision,gold,center,True)
         p.restore()
         if detail_view:
             p.scale(target.scale_factor,target.scale_factor)
             rows=self.rows[self.page*self.per_page:(self.page+1)*self.per_page]
-            if not rows:text(15,176,300,self.note,gold,center)
+            if not rows:text(15,target.rows_top+36,300,self.note,gold,center)
             for i,row in enumerate(rows):
-                y=138+i*104;ws=windows(row)
+                y=target.rows_top+i*104;ws=windows(row)
                 if row['agent']=='codex':
                     panel(17,y,296,100,'#ffe9b7' if row is a else '#f1c986','#af693a','#ffebaa')
                     fill(20,y+3,290,29,'#e7af64')
                     text(27,y+4,92,alias(row))
-                    state='已停用' if row.get('on') is False else '最近接单' if row is a else '5h 重置 '+reset(ws[0][1])[-5:]
-                    text(117,y+4,184,state,gold,right)
-                    quota_lines(row,31,y+36)
+                    state=account_state(row,a)
+                    text(116,y+4,185,state,'#a4271a' if '耗尽' in state else gold,right)
+                    for k,(label,w) in enumerate(ws):
+                        top=y+35+30*k
+                        pct,color,_=percent(w)
+                        text(23,top,28,label,ink)
+                        bar(50,top+1,w,k,20)
+                        text(154,top,46,pct,colors.get(color,ink),right)
+                        p.save()
+                        small=p.font();small.setPixelSize(round(18*scale));p.setFont(small)
+                        text(202,top,104,reset_label(w),gold,right)
+                        p.restore()
                 else:
                     fill(18,y+1,294,3,'#b17140')
                     text(21,y+11,151,row['agent'].title(),gold)
@@ -440,9 +490,6 @@ class Quota(QWidget):
                         pct,c,_=percent(w)
                         text(174 if j!=1 else 21,y+(11 if j==0 else 41),135,label+' '+pct,colors.get(c,ink),right if j!=1 else Qt.AlignLeft)
                     if not ws:text(21,y+41,282,'暂无数据',gold)
-                    elif row is rows[-1] and a:
-                        times=' / '.join(reset(w)[-5:] for _,w in windows(a))
-                        text(15,y+71,300,alias(a)+'  '+times,gold,center)
             footer='滚轮 %s/%s'%(self.page+1,self.pages()) if self.pages()>1 else '更新 '+self.note
             text(21,H-38,210,'数据待更新' if self.failed else footer,gold)
             text(241,H-38,68,'刷新',gold,right)
