@@ -96,7 +96,7 @@ def assess(rows,failed,now):
         when=datetime.fromtimestamp(next_time).strftime('%m/%d %H:%M') if next_time else '待确认'
         return last,count,'额度耗尽 · 可能中断','最早重置 '+when,RED
     if not last or not -30<=now-served<=180:
-        return last,count,'当前用号未确认','余量最多 '+alias(free[0]),MUTED
+        return last,count,'','',MUTED
     if last not in fresh or room(last)==0:
         return last,count,'接单号不可用 · 可能中断','若未接续，换 '+alias(free[0]),RED
     if room(last)<=.10:
@@ -348,8 +348,8 @@ class Quota(QWidget):
     def fit(self):
         g=(QApplication.screenAt(self.pos()+QPoint(90,60)) or QApplication.primaryScreen()).availableGeometry()
         self.summary = assess(self.rows, self.failed, datetime.now().timestamp())
-        self.warning = self.summary[4] != BLUE and (self.failed or bool(self.rows))
-        self.summary_height = 164 + (28 if self.warning else 0)
+        self.warning = self.summary[4] in (RED, ORANGE)
+        self.summary_height = 170 + (28 if self.warning else 0)
         self.pet_height=1+round(104*self.pet_scale)
         self.resize(max(round(268*self.panel_scale),round(96*self.pet_scale)),self.pet_height+round(self.summary_height*self.panel_scale))
         self.move(max(g.left(),min(self.x(),g.right()+1-self.width())),max(g.top(),min(self.y(),g.bottom()+1-self.height())))
@@ -389,12 +389,11 @@ class Quota(QWidget):
             p.restore()
         def panel(x,y,w,h,bg,edge,shade):
             fill(x,y,w,h,shade);fill(x,y,w-2,h-2,edge);fill(x+2,y+2,w-4,h-4,bg)
-        def bar(x,y,w,kind,step=33):
-            remaining=percent(w)[2]*5
+        def nuts(x,y,kind,remaining=1,count=1,step=33):
             art=ACORN if kind==0 else WALNUT
             tr=p.transform();size=round(19*scale);height=round(23*scale)
             p.save();p.resetTransform()
-            for n in range(5):
+            for n in range(count):
                 levels=max(0,min(height,math.ceil(height*(remaining-n))))
                 key=(kind,levels,detail_view,size,height)
                 if key not in self.nut_icons:
@@ -414,9 +413,9 @@ class Quota(QWidget):
             for k,(label,w) in enumerate(windows(row)[:3]):
                 top=y+k*28
                 pct,color,_=percent(w)
-                text(x,top,51,label,pale,outline=True)
-                bar(x+43,top+1,w,k%2)
-                text(x+207,top,59,pct,colors.get(color,ink),right,True)
+                text(x+5,top,34,label,pale,outline=True)
+                nuts(x+43,top+1,k%2,percent(w)[2]*5,5)
+                text(x+205,top,58,pct,colors.get(color,ink),right,True)
         colors={RED:'#a4271a',ORANGE:'#914010',BLUE:gold} if detail_view else {RED:'#ff9999',ORANGE:'#ffbe73',BLUE:'#aadaff'}
         a,count,title,hint,col=self.summary
         if not self.rows and not self.failed and self.note=='读取中':
@@ -425,7 +424,6 @@ class Quota(QWidget):
             decision='可能中断 换 '+hint.split()[-1] if '建议换' in hint else '备号也偏低，可能中断' if '也偏低' in hint else '无备号，建议保存进度'
         elif title.startswith('接单号不可用'):decision='已耗尽 可换 '+hint.split()[-1]
         elif title.startswith('额度耗尽'):decision='已耗尽，可能中断'
-        elif title=='当前用号未确认':decision='未确认 '+hint.replace('余量最多','优选')
         else:decision=title
         if detail_view:
             p.save();p.scale(target.scale_factor,target.scale_factor)
@@ -449,13 +447,15 @@ class Quota(QWidget):
             x=max(margin,min(x+self.x()-target.x(),target.width()-round(268*scale)-margin))
         p.translate(x,round(12*scale)+(0 if detail_view else self.pet_height));p.scale(scale,scale)
         fill(0,0,268,self.summary_height-12,'#01000000')
-        text(2,5,157,'最近消耗 '+(alias(a) if a else '—'),gold,outline=True)
-        text(167,5,99,count.replace('有余量','可用'),ink,right,True)
+        text(5,5,155,'最近消耗 '+(alias(a) if a else '—'),gold,outline=True)
+        text(164,5,99,count.replace('有余量','可用'),ink,right,True)
         current=a or {'agent':'codex'}
         quota_lines(current,0,34)
-        for k,(label,w) in enumerate(windows(current) if a else []):
-            text(12,94+28*k,90,label+' 重置',gold,outline=True)
-            text(104,94+28*k,151,reset_label(w),gold,right,True)
+        for k,(_,w) in enumerate(windows(current) if a else []):
+            top=94+28*k
+            nuts(6,top+1,k)
+            text(35,top,58,'加仓',gold,outline=True)
+            text(101,top,162,reset_label(w),gold,right,True)
         if self.warning:
             text(1,150,266,decision,colors.get(col,ink),center,True)
         elif not a:
@@ -477,7 +477,7 @@ class Quota(QWidget):
                         top=y+35+30*k
                         pct,color,_=percent(w)
                         text(23,top,28,label,ink)
-                        bar(50,top+1,w,k,20)
+                        nuts(50,top+1,k,percent(w)[2]*5,5,20)
                         text(154,top,46,pct,colors.get(color,ink),right)
                         p.save()
                         small=p.font();small.setPixelSize(round(18*scale));p.setFont(small)
